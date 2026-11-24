@@ -47,13 +47,23 @@ func (p *DemoPlugin) Config(key string) (interface{}, error) {
 	return p.PluginInfo.Config[key], nil
 }
 
-// UseCache 读写宿主缓存（跨插件/持久共享，落宿主 Redis；ttlSeconds<=0 不过期）。
-// 缓存键由宿主统一加前缀 plugin:<插件key>: 隔离插件间数据
+// UseCache 读写宿主缓存（跨插件/持久共享，落宿主 Redis）——演示缓存键前缀与过期时间：
+//   - 前缀：宿主把 key 规范为 plugin:<插件key>:<key>，插件间/与宿主缓存互不干扰
+//   - 过期：ttlSeconds<=0 不过期；到期后 Get 返回空
 func (p *DemoPlugin) UseCache(key, value string, ttlSeconds int) (interface{}, error) {
 	if err := p.Cache.Set(key, value, time.Duration(ttlSeconds)*time.Second); err != nil {
 		return nil, err
 	}
-	return p.Cache.Get(key)
+	got, err := p.Cache.Get(key)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"key":        key,
+		"storedKey":  "plugin:" + p.PluginInfo.Key + ":" + key, // 宿主实际存储键（前缀隔离）
+		"value":      got,
+		"ttlSeconds": ttlSeconds,
+	}, nil
 }
 
 // CallOther 调用其他插件的方法（跨插件协作；目标插件需已安装并启用）

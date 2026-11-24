@@ -51,8 +51,16 @@ vgo 插件开发示例：可执行插件（Go 二进制）+ `pluginsdk` SDK，�
 - useCache
 
   ```go
-  // 读写宿主缓存（Redis）
-  func (p *DemoPlugin) UseCache(key, value string) (interface{}, error)
+  // 读写宿主缓存（Redis）：演示键前缀与过期时间
+  //   - 宿主把 key 规范为 plugin:<插件key>:<key>，插件间/与宿主缓存互不干扰
+  //   - ttlSeconds<=0 不过期；到期后 Get 返回空
+  func (p *DemoPlugin) UseCache(key, value string, ttlSeconds int) (interface{}, error)
+  ```
+
+  返回值含实际存储键（`storedKey`）与生效 TTL，便于对照验证：
+
+  ```json
+  { "key": "greet", "storedKey": "plugin:demo:greet", "value": "hi", "ttlSeconds": 60 }
   ```
 
 - callOther
