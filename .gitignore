@@ -22,6 +22,7 @@ public/uploads/
 v.sqlite
 node_modules
 vgo-tools/vgo-tools
+example/demo-plugin
 go.work
 data/mysql/
 data/redis/

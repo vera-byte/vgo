@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -152,7 +153,47 @@ func (p *pluginProcess) readLoop(r io.Reader) {
 			}
 			continue
 		}
+		if msg.Method == "eventEmit" {
+			// 事件通知：内联分发保持到达顺序（dispatch 入队即返回，不阻塞读取）
+			p.handleEventEmit(&msg)
+			continue
+		}
+		if msg.Method == "log" {
+			// 日志通知：内联处理，无回包
+			p.handleLog(&msg)
+			continue
+		}
 		go p.handleHostCall(&msg)
+	}
+}
+
+// handleEventEmit 处理插件事件推送（单向通知，无回包）
+func (p *pluginProcess) handleEventEmit(msg *rpcMessage) {
+	var params struct {
+		Name string      `json:"name"`
+		Data interface{} `json:"data"`
+	}
+	_ = json.Unmarshal(msg.Params, &params)
+	v.DispatchPluginEvent(context.Background(), p.key, params.Name, params.Data)
+}
+
+// handleLog 处理插件日志推送（单向通知，无回包），按 level 分流到宿主日志
+func (p *pluginProcess) handleLog(msg *rpcMessage) {
+	var params struct {
+		Level   string `json:"level"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(msg.Params, &params)
+	ctx := context.Background()
+	switch strings.ToLower(params.Level) {
+	case "debug":
+		g.Log().Debugf(ctx, "[插件:%s] %s", p.key, params.Message)
+	case "warn", "warning":
+		g.Log().Warningf(ctx, "[插件:%s] %s", p.key, params.Message)
+	case "error", "err":
+		g.Log().Errorf(ctx, "[插件:%s] %s", p.key, params.Message)
+	default:
+		g.Log().Infof(ctx, "[插件:%s] %s", p.key, params.Message)
 	}
 }
 
@@ -195,13 +236,6 @@ func (p *pluginProcess) handleHostCall(msg *rpcMessage) {
 		}
 		_ = json.Unmarshal(msg.Params, &params)
 		result, err = Invoke(context.Background(), params.Key, params.Method, params.Params...)
-	case "log":
-		var params struct {
-			Level   string `json:"level"`
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(msg.Params, &params)
-		g.Log().Infof(context.Background(), "[插件:%s] %s", p.key, params.Message)
 	default:
 		err = fmt.Errorf("未知宿主方法: %s", msg.Method)
 	}

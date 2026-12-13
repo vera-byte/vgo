@@ -37,11 +37,13 @@ flowchart LR
 ```text
 宿主 ──ready──▶  插件                           启动握手（10s 超时）；singleton 只握一次
 宿主 ──invoke{method, params[]}──▶  插件        调用导出方法（30s 超时）
-宿主 ◀──cacheGet / cacheSet / pluginInvoke / log──  插件    反向请求
+宿主 ◀──cacheGet / cacheSet / pluginInvoke──  插件    反向请求（等待回包）
+宿主 ◀──eventEmit{name,data} / log{level,message}──  插件    通知（无回包）
 ```
 
 - 正向 `ready` / `invoke`：`invoke` 的 `method` 即插件结构体的**导出方法名**（反射派发、大小写不敏感、参数 JSON 反解、返回值归一 `(T, error)` / `(error)` / `(T)` / `()`）
-- 反向请求由宿主兑现：`cacheGet/cacheSet` 走宿主缓存（Redis/内存）、`pluginInvoke` 转发给其他插件进程（跨插件协作）、`log` 进宿主日志
+- 反向请求由宿主兑现：`cacheGet/cacheSet` 走宿主缓存（Redis/内存）、`pluginInvoke` 转发给其他插件进程（跨插件协作）
+- 通知类消息（无 `id`、无回包）：`eventEmit` 进宿主事件总线（业务端 `v.Plugin.ListenToEvent` 订阅，同一事件可多次注册、保序派发）、`log` 进宿主日志（带 `[插件:key]` 前缀）
 - 进程启动时环境变量注入上下文：`VGO_PLUGIN_INFO`（插件信息 JSON）、`VGO_PLUGIN_BASE_DIR`（安装目录，`@baseDir/` 占位由 SDK 解析）
 
 一次调用的完整时序：
@@ -49,7 +51,7 @@ flowchart LR
 ```text
 install(ZIP) → 落盘 data/plugins/<key>/plugin →（启用）spawn 进程
    → ready 握手 → invoke{method,params} → 插件反射执行导出方法 → result 返回
-   →（可选反向 RPC：cache / pluginInvoke / log）
+   →（可选反向 RPC：cache / pluginInvoke；通知：eventEmit / log）
 singleton=true  常驻复用；singleton=false 每次 invoke 独立进程、用完即毁
 update/delete → ReloadKey 热重载（停旧起新；delete 不走回收站）
 ```
@@ -116,7 +118,7 @@ func main() { pluginsdk.Run(&HelloPlugin{}) }
 | `BasePlugin.cache` | RPC `cacheGet/cacheSet`（宿主 Redis/内存） |
 | `BasePlugin.pluginService` | RPC `pluginInvoke`（宿主路由到其他插件进程） |
 | `@baseDir` 配置占位 | 同样支持（SDK 解析为插件安装目录） |
-| `@Event` 事件总线 | 直接函数调用（单进程语义）；多进程部署需自行广播 |
+| `@Event` 事件总线 | `p.Event.Emit` → RPC `eventEmit` 通知 → 宿主事件总线 → `v.Plugin.ListenToEvent`（同一事件可多次注册、保序派发） |
 | Hook 插件替换默认上传 | `v.RegisterUploadHook`：有启用的 `upload` 插件时接管上传，否则回退 vfile |
 | 删除不走回收站 | 同样（`ServiceDelete` 覆写，清理安装目录） |
 
@@ -148,7 +150,7 @@ func main() { pluginsdk.Run(&HelloPlugin{}) }
 
 ```text
 v/pluginsdk/                        # 插件开发 SDK（随 v 模块发布，import github.com/vera-byte/vgo/v/pluginsdk）
-├── plugin.go                       # Base / PluginInfo / Cache / PluginService
+├── plugin.go                       # Base / PluginInfo / Cache / PluginService / EventEmitter / Logger
 └── server.go                       # stdio JSON-RPC 运行时 + 方法派发
 
 modules/plugin/                     # 宿主
@@ -162,4 +164,4 @@ modules/plugin/                     # 宿主
 └── resource/migrates/              # 建表迁移
 ```
 
-与参考实现的差异：插件由 JS 脚本改为**可执行程序**（Go 原生运行）；TS d.ts 工具不适用已移除；多进程事件总线简化为宿主内直调。
+与参考实现的差异：插件由 JS 脚本改为**可执行程序**（Go 原生运行）；TS d.ts 工具不适用已移除；`@Event` 事件总线改为**跨进程语义**（插件 `Emit` → RPC 通知 → 宿主总线 → 业务端 `v.Plugin.ListenToEvent` 订阅）。

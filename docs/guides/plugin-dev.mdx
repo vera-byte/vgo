@@ -40,7 +40,7 @@ vgo-tools plugin my-plugin --key hello --name "Hello插件"
 | `--key / -k` | 插件唯一标识（调用时使用） | 目录名（小写、`-`/空格转 `_`） |
 | `--name` | 插件名称 | 同 key |
 
-也可以直接复制仓库内置的完整示例 [`example/`](https://github.com/vera-byte/vgo/tree/master/example)（演示 `pluginInfo` / `cache` / `pluginService`、`@baseDir/` 配置解析与 Hook 方法）：
+也可以直接复制仓库内置的完整示例 [`example/`](https://github.com/vera-byte/vgo/tree/master/example)（演示 `pluginInfo` / `cache` / `pluginService` / `event` / `log`、`@baseDir/` 配置解析与 Hook 方法）：
 
 ```bash
 cp -r example my-plugin && cd my-plugin
@@ -77,7 +77,7 @@ import (
     "github.com/vera-byte/vgo/v/pluginsdk"
 )
 
-// HelloPlugin 插件结构体：嵌入 pluginsdk.Base 获得 pluginInfo/cache/pluginService
+// HelloPlugin 插件结构体：嵌入 pluginsdk.Base 获得 pluginInfo/cache/pluginService/event/log
 type HelloPlugin struct {
     pluginsdk.Base
 }
@@ -132,6 +132,8 @@ func main() {
 | 读配置 | `p.PluginInfo.Config["greeting"]` / `p.PluginInfo.ConfigString("greeting")` |
 | 宿主缓存 | `p.Cache.Get(key)` / `p.Cache.Set(key, value, expire...)`（`expire` 缺省不过期；键由宿主加前缀 `plugin:<插件key>:` 隔离插件间缓存） |
 | 跨插件调用 | `p.PluginService.Invoke(key, method, params...)` |
+| 事件推送 | `p.Event.Emit(name, data)`（业务端经 `v.Plugin.ListenToEvent` 订阅，同一事件可多次注册，见 3.4 节） |
+| 日志 | `p.Log.Debug` / `Debugf` / `Info` / `Infof` / `Warn` / `Warnf` / `Error` / `Errorf`（经宿主统一输出，前缀 `[插件:key]`；单向通知不阻塞） |
 
 ### 1.4 编写 plugin.json
 
@@ -342,6 +344,64 @@ func (p *HelloPlugin) Upload(ctx map[string]interface{}) (interface{}, error) {
 - `ctx`：`{files: [{data: 临时文件路径, filename}], fields: {...}}`
 - 其他 Hook 名为预留扩展（宿主按 hook 名派发）
 
+### 3.4 事件（插件推送 → 业务订阅）
+
+事件由**插件方提供**（产生），业务端订阅消费。同一事件业务端**可多次注册**，触发时按注册顺序全部执行。
+
+**插件方推送**：
+
+```go
+// Emit 触发事件：name 事件名，data 事件数据（须可 JSON 序列化）
+func (p *HelloPlugin) OnOrderPaid(orderNo string) error {
+    return p.Event.Emit("order.paid", map[string]any{
+        "orderNo": orderNo,
+        "amount":  99,
+    })
+}
+```
+
+**业务端订阅**（key 为插件标识 `plugin.json` 的 `key`）：
+
+```go
+err := v.Plugin.ListenToEvent(ctx, "hello", "order.paid", func(data interface{}) {
+    // data 为 JSON 反序列化结果（map[string]interface{} 等）
+    // 同一事件可多次注册，按注册顺序执行
+})
+```
+
+签名：`v.Plugin.ListenToEvent(ctx, key, event string, handler func(data interface{})) error`
+
+| 语义 | 说明 |
+|------|------|
+| 多次注册 | 同一 `(key, 事件名)` 可注册任意多个回调，全部按注册顺序执行 |
+| 保序 | 同一插件的事件按 `Emit` 顺序派发；不同事件/插件间互不影响 |
+| 退订 | `ctx` 取消时自动退订；长期监听传 `context.Background()` |
+| 隔离 | 单个回调 `panic` 不影响其余回调（记入宿主日志） |
+| 可靠性 | `Emit` 为单向通知（不等待业务回调完成）；无订阅者的事件直接丢弃 |
+
+示例（`example/` 的 `EmitEvent` 方法）：
+
+```go
+// 业务端 Invoke(ctx, "demo", "EmitEvent", "demo.tick") 即可触发
+func (p *DemoPlugin) EmitEvent(name string) (interface{}, error) {
+    if err := p.Event.Emit(name, map[string]any{"from": p.PluginInfo.Key}); err != nil {
+        return nil, err
+    }
+    return "emitted:" + name, nil
+}
+```
+
+**日志**（同样经宿主输出，无需自建日志文件）：
+
+```go
+p.Log.Debug("调试细节")
+p.Log.Debugf("请求耗时 %dms", cost)
+p.Log.Info("启动完成")
+p.Log.Infof("处理 %d 条消息", n)
+p.Log.Warn("配置缺失，使用默认值")
+p.Log.Errorf("调用失败: %v", err)
+```
+
 ---
 
 ## 通信协议（宿主 ↔ 插件）
@@ -354,7 +414,10 @@ func (p *HelloPlugin) Upload(ctx map[string]interface{}) (interface{}, error) {
 | 宿主→插件 | `invoke` `{method, params}` | 调用插件导出方法 |
 | 插件→宿主 | `cacheGet` / `cacheSet` `{key, value, ttl}` | 宿主缓存读写（键加前缀 `plugin:<插件key>:`；ttl 为秒，缺省不过期） |
 | 插件→宿主 | `pluginInvoke` `{key, method, params}` | 跨插件调用 |
-| 插件→宿主 | `log` | 输出日志到宿主 |
+| 插件→宿主 | `eventEmit` `{name, data}` | 事件推送（通知，无回包）；业务端经 `v.Plugin.ListenToEvent` 订阅 |
+| 插件→宿主 | `log` `{level, message}` | 输出日志到宿主（通知，无回包；level 为 `info`/`warn`/`error`） |
+
+`eventEmit` / `log` 为**通知类消息**（无 `id`、不等待回包），保证推送不阻塞插件业务。
 
 环境变量：`VGO_PLUGIN_INFO`（插件信息 JSON）、`VGO_PLUGIN_BASE_DIR`（安装/源码目录）。
 

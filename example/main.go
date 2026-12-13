@@ -77,6 +77,21 @@ func (p *DemoPlugin) Hash(text string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// EmitEvent 事件发射示例：插件方提供事件，业务端经
+//
+//	v.Plugin.ListenToEvent(ctx, "demo", "demo.tick", func(data interface{}) {...})
+//
+// 订阅；同一事件业务端可多次注册，每次 Emit 全部回调按注册顺序执行。
+func (p *DemoPlugin) EmitEvent(name string) (interface{}, error) {
+	if err := p.Event.Emit(name, map[string]any{
+		"from": p.PluginInfo.Key,
+		"at":   time.Now().Format(time.RFC3339),
+	}); err != nil {
+		return nil, err
+	}
+	return "emitted:" + name, nil
+}
+
 // Greet 按配置打招呼（演示 @baseDir 路径解析与配置读取）
 func (p *DemoPlugin) Greet(name string) (string, error) {
 	greeting := strings.TrimSpace(p.PluginInfo.ConfigString("greeting"))

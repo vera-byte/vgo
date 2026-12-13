@@ -1,7 +1,7 @@
 # 演示插件（demo-plugin）
 
 vgo 插件开发示例：可执行插件（Go 二进制）+ `pluginsdk` SDK，展示
-`pluginInfo` / `cache` / `pluginService`、就绪回调与 Hook 方法的完整用法。
+`pluginInfo` / `cache` / `pluginService` / `event` / `log`、就绪回调与 Hook 方法的完整用法。
 
 ## 介绍
 
@@ -12,6 +12,8 @@ vgo 插件开发示例：可执行插件（Go 二进制）+ `pluginsdk` SDK，�
 - 业务方法（`Show` / `Greet` / `Hash` / `Info` / `Config`）
 - 宿主缓存读写（`UseCache`）
 - 跨插件调用（`CallOther`）
+- 事件推送（`EmitEvent`：`p.Event.Emit`，业务端经 `v.Plugin.ListenToEvent` 订阅）
+- 日志输出（`p.Log.Info/Warn/Error`，经宿主统一落日志）
 - upload Hook 方法示例（默认未启用）
 
 ## 标识
@@ -75,6 +77,23 @@ vgo 插件开发示例：可执行插件（Go 二进制）+ `pluginsdk` SDK，�
   ```go
   func (p *DemoPlugin) Hash(text string) (string, error)
   func (p *DemoPlugin) Greet(name string) (string, error)
+  ```
+
+- emitEvent
+
+  ```go
+  // 事件推送：插件方提供事件，业务端可多次订阅同一事件
+  //   - name 事件名（如 "demo.tick"），data 附带 from/时间戳
+  //   - 业务端：v.Plugin.ListenToEvent(ctx, "demo", name, func(data interface{}) {...})
+  func (p *DemoPlugin) EmitEvent(name string) (interface{}, error)
+  ```
+
+  业务端订阅示例：
+
+  ```go
+  v.Plugin.ListenToEvent(ctx, "demo", "demo.tick", func(data interface{}) {
+      // 同一事件可多次注册，按注册顺序执行；ctx 取消自动退订
+  })
   ```
 
 ## 打包

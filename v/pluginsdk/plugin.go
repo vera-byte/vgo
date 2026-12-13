@@ -6,6 +6,7 @@
 //
 //	type MyPlugin struct{ pluginsdk.Base }
 //	func (p *MyPlugin) Show(a, b int) (interface{}, error) { return p.PluginInfo, nil }
+//	func (p *MyPlugin) Notify() error { return p.Event.Emit("message", map[string]any{"text": "hi"}) }
 //	func main() { pluginsdk.Run(&MyPlugin{}) }
 package pluginsdk
 
@@ -51,11 +52,33 @@ type PluginService interface {
 	Invoke(key, method string, params ...interface{}) (interface{}, error)
 }
 
-// Base 插件基类：嵌入后自动获得 pluginInfo/cache/pluginService（对应 BasePlugin）
+// EventEmitter 事件发射（插件方提供事件）：业务端经 v.Plugin.ListenToEvent(ctx, 插件key, 事件名, 回调) 订阅，
+// 同一事件业务端可多次注册。数据须可 JSON 序列化。
+type EventEmitter interface {
+	// Emit 触发事件：name 事件名，data 事件数据
+	Emit(name string, data interface{}) error
+}
+
+// Logger 插件日志：经宿主统一输出（带 [插件:key] 前缀），插件无需自建日志文件。
+// 单向通知，不等待宿主落盘；宿主不可用时静默丢弃。
+type Logger interface {
+	Debug(msg string)
+	Debugf(format string, args ...interface{})
+	Info(msg string)
+	Infof(format string, args ...interface{})
+	Warn(msg string)
+	Warnf(format string, args ...interface{})
+	Error(msg string)
+	Errorf(format string, args ...interface{})
+}
+
+// Base 插件基类：嵌入后自动获得 pluginInfo/cache/pluginService/event/log（对应 BasePlugin）
 type Base struct {
 	PluginInfo    *PluginInfo
 	Cache         Cache
 	PluginService PluginService
+	Event         EventEmitter
+	Log           Logger
 }
 
 // Ready 插件就绪回调（可选实现；单例插件仅启动时执行一次）

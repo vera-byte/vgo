@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"time"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // rpcMessage JSON-RPC 风格消息（单行 JSON，双向）
@@ -70,6 +70,17 @@ func (h *hostBridge) write(msg *rpcMessage) error {
 	return h.writer.Flush()
 }
 
+// notify 单向通知宿主（无 id、无响应，用于事件推送等不需要回执的场景）
+func (h *hostBridge) notify(method string, params interface{}) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.write(&rpcMessage{Method: method, Params: raw})
+}
+
 // ---- Cache / PluginService 反向 RPC 实现 ----
 
 type bridgeCache struct{ h *hostBridge }
@@ -111,8 +122,34 @@ func (s bridgePluginService) Invoke(key, method string, params ...interface{}) (
 	return out, nil
 }
 
+type bridgeEvent struct{ h *hostBridge }
+
+func (e bridgeEvent) Emit(name string, data interface{}) error {
+	if name == "" {
+		return errors.New("事件名不能为空")
+	}
+	return e.h.notify("eventEmit", map[string]interface{}{"name": name, "data": data})
+}
+
+type bridgeLog struct{ h *hostBridge }
+
+func (l bridgeLog) Debug(msg string)                  { l.write("debug", msg) }
+func (l bridgeLog) Debugf(format string, args ...any) { l.write("debug", fmt.Sprintf(format, args...)) }
+func (l bridgeLog) Info(msg string)                   { l.write("info", msg) }
+func (l bridgeLog) Infof(format string, args ...any)  { l.write("info", fmt.Sprintf(format, args...)) }
+func (l bridgeLog) Warn(msg string)                   { l.write("warn", msg) }
+func (l bridgeLog) Warnf(format string, args ...any)  { l.write("warn", fmt.Sprintf(format, args...)) }
+func (l bridgeLog) Error(msg string)                  { l.write("error", msg) }
+func (l bridgeLog) Errorf(format string, args ...any) {
+	l.write("error", fmt.Sprintf(format, args...))
+}
+
+func (l bridgeLog) write(level, msg string) {
+	_ = l.h.notify("log", map[string]interface{}{"level": level, "message": msg})
+}
+
 // Run 启动插件服务（在插件 main 中调用）：从环境读取插件信息，
-// 注入 pluginInfo/cache/pluginService，进入 stdio JSON-RPC 服务循环。
+// 注入 pluginInfo/cache/pluginService/event/log，进入 stdio JSON-RPC 服务循环。
 func Run(plugin any) {
 	info := loadPluginInfo()
 	bridge := &hostBridge{
@@ -121,7 +158,7 @@ func Run(plugin any) {
 		info:    info,
 		plugin:  plugin,
 	}
-	injectBase(plugin, info, bridgeCache{bridge}, bridgePluginService{bridge})
+	injectBase(plugin, info, bridgeCache{bridge}, bridgePluginService{bridge}, bridgeEvent{bridge}, bridgeLog{bridge})
 
 	go readLoop(bridge)
 
@@ -148,7 +185,7 @@ func loadPluginInfo() *PluginInfo {
 }
 
 // injectBase 注入 Base 字段（插件结构体嵌入 pluginsdk.Base）
-func injectBase(plugin any, info *PluginInfo, cache Cache, svc PluginService) {
+func injectBase(plugin any, info *PluginInfo, cache Cache, svc PluginService, event EventEmitter, logger Logger) {
 	v := reflect.ValueOf(plugin)
 	if v.Kind() != reflect.Ptr {
 		return
@@ -159,12 +196,14 @@ func injectBase(plugin any, info *PluginInfo, cache Cache, svc PluginService) {
 			b.PluginInfo = info
 			b.Cache = cache
 			b.PluginService = svc
+			b.Event = event
+			b.Log = logger
 			f.Set(reflect.ValueOf(b))
 			return
 		}
 	}
 	if bp := v.Elem().FieldByName("Base"); bp.IsValid() && bp.Kind() == reflect.Ptr {
-		bp.Set(reflect.ValueOf(&Base{PluginInfo: info, Cache: cache, PluginService: svc}))
+		bp.Set(reflect.ValueOf(&Base{PluginInfo: info, Cache: cache, PluginService: svc, Event: event, Log: logger}))
 	}
 }
 
