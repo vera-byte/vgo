@@ -2,6 +2,18 @@
 title: "更新日志"
 description: "Vgo 重要版本与架构演进记录"
 ---
+## v1.20.9（2026-12）—— 插件事件总线与日志桥接
+
+### 新增
+- **插件事件总线**：插件方 `p.Event.Emit(name, data)` 推送事件，业务端 `v.Plugin.ListenToEvent(ctx, 插件key, 事件名, 回调)` 订阅消费——同一 `(key, 事件名)` 可多次注册、按注册顺序全部执行，`ctx` 取消自动退订，单回调 panic 不影响其余回调
+- **插件日志桥接**：`p.Log.Debug/Info/Warn/Error`（含 `f` 格式化）经宿主统一输出（前缀 `[插件:key]`），按 level 分流宿主日志，插件无需自建日志文件
+
+### 变更
+- 插件协议区分**通知类消息**（`eventEmit`/`log`，无 id、无回包，宿主 readLoop 内联处理保到达序）与反向请求（`cacheGet/cacheSet/pluginInvoke`，等待回包）
+- `pluginsdk.Base` 新增 `Event`/`Log` 字段（`EventEmitter`/`Logger` 接口）；`log` 从宿主调用表迁至通知路径并支持级别分流（此前一律 info）
+- 示例插件新增 `EmitEvent` 事件推送与日志输出演示；`UseCache` 返回实际存储键与生效 TTL 便于对照验证隔离与过期
+- 单测 12 例覆盖事件总线（多订阅/退订/panic 隔离/保序/线格式）与日志级别分流；插件开发文档新增「事件」章节（3.4 节），机制文档协议表同步
+
 ## v1.20.8（2026-11）—— 插件缓存键隔离与过期时间
 
 ### 变更
